@@ -65,6 +65,10 @@ Scope uses URL regular expressions. An empty include list matches nothing. On th
 
 Whyz supports HTTP/1.1, HTTP/2, HTTPS interception, and WebSocket capture. Response previews decode supported content encodings, while JSON beautification formats the display without changing the stored or transmitted bytes.
 
+## Release downloads
+
+Choose the ZIP for your OS and CPU from the GitHub release page: `linux-x86_64`, `windows-x86_64`, or `macos-arm64`. Extract the archive before running `whyz` (or `whyz.exe` on Windows). The Linux release checks for glibc 2.39 or older requirements and tests startup on Debian 13 without AVX.
+
 ## Build and test
 
 ```sh
