@@ -1,8 +1,8 @@
 use super::{Event, FileAction, Workbench, subsection_heading};
 use crate::client_tls::{self, ClientCertificate};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use eframe::egui;
-use std::{io::Read, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Draft {
@@ -15,7 +15,8 @@ pub(super) struct Draft {
 impl Workbench {
     pub(super) fn client_certificates(&mut self, ui: &mut egui::Ui) {
         subsection_heading(ui, "Client TLS certificates");
-        ui.weak("Certificates apply to new TLS connections for the exact host on any port. They stay in memory until you close or switch projects.");
+        ui.weak("Certificates apply to new TLS connections for the exact host on any port. Projects remember file paths and certificate details. Enter passwords again after reopening.");
+        let mut settings = self.engine.settings();
         ui.add_enabled_ui(
             !self.client_certificate.importing && !self.file_dialog_open,
             |ui| {
@@ -45,7 +46,17 @@ impl Workbench {
                     if ui
                         .add_enabled(
                             !draft.host.trim().is_empty() && draft.path.is_some(),
-                            egui::Button::new("Add certificate"),
+                            egui::Button::new(
+                                if settings
+                                    .client_certificates
+                                    .get(draft.host.trim())
+                                    .is_some_and(|c| c.problem.is_some())
+                                {
+                                    "Load certificate"
+                                } else {
+                                    "Add certificate"
+                                },
+                            ),
                         )
                         .clicked()
                         && let Some(path) = draft.path.clone()
@@ -57,7 +68,7 @@ impl Workbench {
                         let tx = self.tx.clone();
                         let ctx = ui.ctx().clone();
                         self.runtime.spawn_blocking(move || {
-                            let result = load(path, &host, &password);
+                            let result = client_tls::import(&host, &path, &password);
                             let _ = tx.send(Event::ClientCertificate(engine, result));
                             ctx.request_repaint();
                         });
@@ -68,7 +79,6 @@ impl Workbench {
                 });
             },
         );
-        let mut settings = self.engine.settings();
         if settings.client_certificates.is_empty() {
             return;
         }
@@ -83,6 +93,7 @@ impl Workbench {
                         for label in [
                             "Enabled",
                             "Host",
+                            "File",
                             "Type",
                             "Subject",
                             "Issuer",
@@ -95,10 +106,45 @@ impl Workbench {
                         ui.end_row();
                         settings.client_certificates.retain(|host, cert| {
                             changed |= ui
-                                .checkbox(&mut cert.enabled, "")
+                                .add_enabled(
+                                    cert.resolver.is_some(),
+                                    egui::Checkbox::new(&mut cert.enabled, ""),
+                                )
                                 .on_hover_text(format!("Use certificate for {host}"))
                                 .changed();
                             ui.label(host);
+                            ui.vertical(|ui| {
+                                ui.add(egui::Label::new(cert.path.display().to_string()).wrap());
+                                if let Some(problem) = cert.problem {
+                                    ui.colored_label(ui.visuals().warn_fg_color, problem);
+                                    let unlock = problem == client_tls::PASSWORD_REQUIRED;
+                                    let label = if unlock {
+                                        "Unlock…"
+                                    } else {
+                                        "Locate file…"
+                                    };
+                                    if ui
+                                        .add_enabled(
+                                            !self.client_certificate.importing
+                                                && !self.file_dialog_open,
+                                            egui::Button::new(label),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.client_certificate = Draft {
+                                            host: host.clone(),
+                                            path: unlock.then(|| cert.path.clone()),
+                                            ..Default::default()
+                                        };
+                                        if !unlock {
+                                            self.choose_file(
+                                                ui.ctx(),
+                                                FileAction::ClientCertificate,
+                                            );
+                                        }
+                                    }
+                                }
+                            });
                             ui.label("PKCS#12");
                             for field in [
                                 &cert.subject,
@@ -128,7 +174,10 @@ impl Workbench {
         let result = result.and_then(|(host, cert)| {
             let mut settings = self.engine.settings();
             ensure!(
-                !settings.client_certificates.contains_key(&host),
+                settings
+                    .client_certificates
+                    .get(&host)
+                    .is_none_or(|c| c.problem.is_some()),
                 "Remove the existing certificate for {host} before adding another."
             );
             settings.client_certificates.insert(host, cert);
@@ -139,15 +188,4 @@ impl Workbench {
             self.notify("Proxy", "Client TLS certificate added.");
         }
     }
-}
-
-fn load(path: PathBuf, host: &str, password: &str) -> Result<(String, ClientCertificate)> {
-    const LIMIT: u64 = 16 * 1024 * 1024;
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .context("Could not open the PKCS#12 file")?
-        .take(LIMIT + 1)
-        .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() as u64 <= LIMIT, "PKCS#12 file exceeds 16 MiB");
-    client_tls::import(host, &bytes, password)
 }

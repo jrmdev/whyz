@@ -131,6 +131,7 @@ pub struct Workbench {
     opening_project: Option<OpeningProject>,
     switch_state: Option<SwitchState>,
     settings_json: String,
+    proxy_save_error: Option<String>,
     client_certificate: client_certificates::Draft,
     fallback_text: String,
     fallback_dirty: bool,
@@ -166,6 +167,7 @@ pub struct Workbench {
     repeater_busy: Vec<u64>,
     repeater_flow: Option<u64>,
     repeater_response_hex: bool,
+    repeater_draft: repeater_view::RequestDraft,
     attack_cancel: Option<tokio::sync::watch::Sender<bool>>,
     attack_running: bool,
     attack_payloads: Vec<String>,
@@ -659,6 +661,7 @@ impl Workbench {
             fallback_text: inputs.fallback_text,
             fallback_dirty: false,
             settings_json: inputs.settings_json,
+            proxy_save_error: None,
             client_certificate: Default::default(),
             scope_include: inputs.scope_include,
             scope_exclude: inputs.scope_exclude,
@@ -690,6 +693,7 @@ impl Workbench {
             repeater_busy: vec![],
             repeater_flow: inputs.repeater.1,
             repeater_response_hex: false,
+            repeater_draft: Default::default(),
             attack_cancel: None,
             attack_running: false,
             attack_payloads: inputs.attack_payloads,
@@ -838,34 +842,41 @@ impl Workbench {
         let result = self.engine.project.lock().unwrap().save_workspace();
         self.report(result);
     }
-    fn apply_settings(&mut self) -> bool {
-        let result = (|| -> Result<()> {
-            let mut settings: crate::model::Settings = serde_json::from_str(&self.settings_json)?;
-            settings.client_certificates = self.engine.settings().client_certificates;
-            if self.fallback_dirty {
-                settings.fallback = if self.fallback_text.is_empty() {
-                    None
-                } else {
-                    Some(crate::model::Destination::from_url(&self.fallback_text)?)
-                };
-            }
-            self.engine.configure(settings)
-        })();
-        if self.report(result).is_some() {
-            let s = self.engine.settings();
-            self.fallback_text = s.fallback.as_ref().map(|d| d.origin()).unwrap_or_default();
-            self.fallback_dirty = false;
-            self.settings_json = serde_json::to_string_pretty(&s).unwrap();
-            self.scope_include = s.scope.include.join("\n");
-            self.scope_exclude = s.scope.exclude.join("\n");
-            self.notify(
-                "Settings",
-                "Settings saved. Restart the listener after changing bind or invisible mode.",
-            );
-            true
-        } else {
-            false
+    fn save_proxy_settings(&mut self) -> Result<()> {
+        let mut settings: crate::model::Settings = serde_json::from_str(&self.settings_json)?;
+        let current = self.engine.settings();
+        settings.client_certificates = current.client_certificates;
+        if self.fallback_dirty && settings.transparent {
+            settings.fallback = if self.fallback_text.is_empty() {
+                None
+            } else {
+                Some(crate::model::Destination::from_url(&self.fallback_text)?)
+            };
         }
+        self.engine.configure(settings)?;
+        let saved = self.engine.settings();
+        self.proxy_save_error = None;
+        if self.fallback_dirty && saved.transparent {
+            // Keep the text being typed, including partial ports, in the editor.
+            self.settings_json = serde_json::to_string_pretty(&saved)?;
+            self.fallback_dirty = false;
+        } else if self.fallback_dirty || saved.fallback != current.fallback {
+            self.fallback_dirty = false;
+            self.fallback_text = saved
+                .fallback
+                .as_ref()
+                .map(|d| d.origin())
+                .unwrap_or_default();
+        }
+        if saved.scope != current.scope {
+            self.scope_include = saved.scope.include.join("\n");
+            self.scope_exclude = saved.scope.exclude.join("\n");
+        }
+        Ok(())
+    }
+    fn apply_settings(&mut self) -> bool {
+        let result = self.save_proxy_settings();
+        self.report(result).is_some()
     }
     fn start(&mut self) {
         if self.starting || self.engine.is_running() {
@@ -934,11 +945,13 @@ impl Workbench {
         self.history_selection = Default::default();
         self.history_viewport = Default::default();
         self.history_export = None;
+        self.repeater_draft = Default::default();
         self.request_cache = ResponseCache::default();
         self.response_cache = ResponseCache::default();
         (self.repeater_tab, self.repeater_flow) = inputs.repeater;
         self.intercept_id = None;
         self.settings_json = inputs.settings_json;
+        self.proxy_save_error = None;
         self.client_certificate = Default::default();
         self.fallback_text = inputs.fallback_text;
         self.fallback_dirty = false;
@@ -2461,9 +2474,10 @@ impl Workbench {
             self.browser_controls(ui);
         });
         ui.separator();
+        let mut changed = false;
         let parsed = serde_json::from_str::<crate::model::Settings>(&self.settings_json);
         if let Ok(mut s) = parsed {
-            let rules_before = s.rules.clone();
+            let before = serde_json::to_string_pretty(&s).unwrap();
             proxy_listener_fields(ui, &mut s.listen);
             ui.checkbox(&mut s.transparent, "Invisible / transparent HTTP + TLS");
             if s.transparent {
@@ -2471,6 +2485,7 @@ impl Workbench {
                     ui.label("Fallback target");
                     if ui.text_edit_singleline(&mut self.fallback_text).changed() {
                         self.fallback_dirty = true;
+                        changed = true;
                     }
                 });
             }
@@ -2509,11 +2524,8 @@ impl Workbench {
                     }
                 });
             }
-            let mut verify_changed = false;
             ui.horizontal(|ui| {
-                verify_changed = ui
-                    .checkbox(&mut s.verify_tls, "Verify upstream TLS certificates")
-                    .changed();
+                ui.checkbox(&mut s.verify_tls, "Verify upstream TLS certificates");
                 ui.label("Timeout seconds");
                 ui.add(egui::DragValue::new(&mut s.timeout_secs).range(1..=3600));
             });
@@ -2571,26 +2583,34 @@ impl Workbench {
                     ..Default::default()
                 });
             }
-            self.settings_json = serde_json::to_string_pretty(&s).unwrap();
-            if s.rules != rules_before || verify_changed {
-                let mut configured = self.engine.settings();
-                configured.rules = s.rules.clone();
-                if verify_changed {
-                    configured.verify_tls = s.verify_tls;
-                }
-                let result = self.engine.configure(configured);
-                if self.report(result).is_none() && verify_changed {
-                    s.verify_tls = self.engine.settings().verify_tls;
-                    self.settings_json = serde_json::to_string_pretty(&s).unwrap();
-                }
+            let after = serde_json::to_string_pretty(&s).unwrap();
+            if before != after {
+                self.settings_json = after;
+                changed = true;
             }
         }
         egui::CollapsingHeader::new(
             "Advanced JSON: DNS overrides, message limits, streaming, rule ordering",
         )
         .show(ui, |ui| {
+            let before = self.settings_json.clone();
             editor(ui, &mut self.settings_json, 18, "settings-json");
+            changed |= self.settings_json != before;
         });
+        if changed {
+            // Incomplete JSON, URLs and regular expressions are normal while typing.
+            self.proxy_save_error = self
+                .save_proxy_settings()
+                .err()
+                .map(|e| crate::error::friendly(&e));
+        }
+        if let Some(error) = &self.proxy_save_error {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("Unsaved changes — {error}"),
+            );
+        }
+        ui.weak("Valid changes are saved to this project. Restart the listener after changing the listen address, port or invisible mode.");
         ui.label("Invisible mode accepts origin-form HTTP and direct TLS with SNI. DNS overrides route redirected hosts back to the real server. When invisible mode is enabled, a fallback target can handle clients without Host/SNI.");
     }
 }
@@ -3087,6 +3107,8 @@ mod layout_tests {
                         egui::Pos2::ZERO,
                         egui::vec2(1000.0, 700.0),
                     )),
+                    // Treat the paste and value clicks as separate interactions.
+                    predicted_dt: 0.4,
                     events,
                     ..Default::default()
                 },
@@ -3097,7 +3119,7 @@ mod layout_tests {
         };
         json_preview::configure(&ctx, true, 1);
 
-        let editable = [true, false].map(|paste| {
+        for paste in [true, false] {
             if !paste {
                 let mut flow = editor_context::repeater(&RepeaterTab {
                     destination: "https://example.test".into(),
@@ -3108,30 +3130,36 @@ mod layout_tests {
                 flow.tool = "Proxy".into();
                 app.send_to_repeater(&flow);
             }
-            let output = frame(&mut app, vec![]);
-            let pos = output
-                .shapes
-                .iter()
-                .find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(text) if text.galley.text().contains("HTTP/1.1") => {
-                        Some(text.pos + egui::vec2(8.0, 6.0))
-                    }
-                    _ => None,
-                })
-                .expect("Request editor text");
-            frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
-            for pressed in [true, false] {
-                frame(
-                    &mut app,
-                    vec![egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    }],
-                );
-            }
+            let click = |app: &mut Workbench, label: &str| {
+                let output = frame(app, vec![]);
+                let pos = output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.text().contains(label) => {
+                            let end = text.galley.text().find(label)? + label.len();
+                            let index = text.galley.text()[..end].chars().count();
+                            let cursor = egui::text::CCursor::new(index);
+                            Some(text.pos + text.galley.pos_from_cursor(cursor).center().to_vec2())
+                        }
+                        _ => None,
+                    })
+                    .expect(label);
+                frame(app, vec![egui::Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    frame(
+                        app,
+                        vec![egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                    );
+                }
+            };
             if paste {
+                click(&mut app, "HTTP/1.1");
                 frame(
                     &mut app,
                     vec![
@@ -3150,16 +3178,43 @@ mod layout_tests {
                     request
                 );
             }
-            frame(&mut app, vec![egui::Event::Text("edited".into())]);
+            let output = frame(&mut app, vec![]);
+            assert!(output.shapes.iter().any(|shape| matches!(
+                &shape.shape, egui::Shape::Text(text)
+                    if text.galley.text().contains("{\n  \"value\": 1\n}")
+            )));
+            assert_eq!(
+                engine
+                    .project
+                    .lock()
+                    .unwrap()
+                    .workspace
+                    .repeater_tab(app.repeater_tab)
+                    .unwrap()
+                    .request,
+                request
+            );
+            assert!(!output.shapes.iter().any(|shape| matches!(
+                &shape.shape, egui::Shape::Text(text)
+                    if matches!(text.galley.text(), "Edit" | "Preview")
+            )));
+            click(&mut app, "\"value\": 1");
+            frame(&mut app, vec![egui::Event::Text("2".into())]);
+            frame(&mut app, vec![]);
+            frame(&mut app, vec![egui::Event::Text("3".into())]);
+            let output = frame(&mut app, vec![]);
+            assert!(output.shapes.iter().any(|shape| matches!(
+                &shape.shape, egui::Shape::Text(text)
+                    if text.galley.text().contains("{\n  \"value\": 123\n}")
+            )));
             let project = engine.project.lock().unwrap();
             let tab = project.workspace.repeater_tab(app.repeater_tab).unwrap();
-            tab.request.contains("edited")
-        });
-        assert_eq!(
-            editable,
-            [true, true],
-            "Both pasted and imported requests should accept edits"
-        );
+            let edited = decode_editor(&tab.request, tab.request_hex).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&edited.body).unwrap()["value"],
+                123
+            );
+        }
     }
 
     #[test]
@@ -3498,6 +3553,50 @@ mod layout_tests {
             Project::open_existing(&path).unwrap().workspace.name,
             "Updated before switching"
         );
+    }
+
+    #[test]
+    fn proxy_edits_survive_project_switch_without_starting_the_listener() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proxy.whyz");
+        let mut app = test_workbench(dir.path());
+        let ca = app.engine.authority.fingerprint();
+        app.switch_project(Project::create(&path).unwrap(), Some(path.clone()));
+        let mut draft = app.engine.settings();
+        draft.listen = "127.0.0.1:9091".into();
+        draft.transparent = true;
+        draft.timeout_secs = 17;
+        draft.upstream.kind = UpstreamKind::Http;
+        draft.upstream.host = "localhost".into();
+        draft.upstream.port = 8081;
+        draft.rules.push(crate::model::ReplaceRule {
+            enabled: true,
+            pattern: "before".into(),
+            replacement: "after".into(),
+            ..Default::default()
+        });
+        app.settings_json = serde_json::to_string_pretty(&draft).unwrap();
+        app.fallback_text = "https://fallback.test".into();
+        app.fallback_dirty = true;
+        app.save_proxy_settings().unwrap();
+        draft.listen = "incomplete".into();
+        app.settings_json = serde_json::to_string_pretty(&draft).unwrap();
+        assert!(app.save_proxy_settings().is_err());
+        app.switch_project(Project::temporary(), None);
+        assert_ne!(app.engine.settings().listen, "127.0.0.1:9091");
+        assert!(app.engine.settings().rules.is_empty());
+        assert_eq!(app.engine.authority.fingerprint(), ca);
+        app.switch_project(Project::open_existing(&path).unwrap(), Some(path));
+        let saved = app.engine.settings();
+        assert_eq!(saved.listen, "127.0.0.1:9091");
+        assert!(saved.transparent);
+        assert_eq!(saved.timeout_secs, 17);
+        assert_eq!(saved.upstream.kind, UpstreamKind::Http);
+        assert_eq!(saved.upstream.port, 8081);
+        assert_eq!(saved.rules, draft.rules);
+        assert_eq!(saved.fallback.unwrap().host, "fallback.test");
+        assert_eq!(app.engine.authority.fingerprint(), ca);
+        assert!(!app.engine.is_running());
     }
 
     #[test]

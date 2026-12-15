@@ -144,7 +144,7 @@ impl Project {
         let (workspace, secret, next_id) = {
             let tx = db.begin_read()?;
             let meta = tx.open_table(META)?;
-            let workspace = match meta.get("workspace")? {
+            let mut workspace = match meta.get("workspace")? {
                 Some(v) => serde_json::from_slice::<Workspace>(v.value())?,
                 None => Workspace {
                     name: path
@@ -160,6 +160,9 @@ impl Project {
                 "Unsupported project schema {}",
                 workspace.schema
             );
+            if let Some(saved) = meta.get("client-tls-files")? {
+                workspace.settings.client_certificates = crate::client_tls::load(saved.value())?;
+            }
             workspace.settings.validate()?;
             workspace.scanner.validate()?;
             let secret = meta.get("ca-key")?.map(|v| v.value().to_vec());
@@ -203,7 +206,15 @@ impl Project {
             let bytes = serde_json::to_vec(&self.workspace)?;
             let tx = db.begin_write()?;
             {
-                tx.open_table(META)?.insert("workspace", bytes.as_slice())?;
+                let mut meta = tx.open_table(META)?;
+                meta.insert("workspace", bytes.as_slice())?;
+                let certificates = &self.workspace.settings.client_certificates;
+                if certificates.is_empty() {
+                    meta.remove("client-tls-files")?;
+                } else {
+                    let saved = serde_json::to_vec(certificates)?;
+                    meta.insert("client-tls-files", saved.as_slice())?;
+                }
             }
             tx.commit()?;
         }
@@ -353,6 +364,9 @@ impl Project {
             .persist(path)
             .with_context(|| format!("Save project {}", path.display()))?;
         let mut disk = Self::open_existing(path)?;
+        // Saving a live temporary project must keep password-unlocked identities active.
+        disk.workspace.settings.client_certificates =
+            self.workspace.settings.client_certificates.clone();
         // A live temporary project retains its running scanner checkpoints.
         self.copy_scanner(&mut disk)?;
         // Moving a live temporary project to disk must not interrupt its sessions.

@@ -9,7 +9,7 @@ use std::{
     sync::Arc,
 };
 
-pub(super) const DISPLAY_LIMIT: usize = 3 * 1024 * 1024;
+pub(super) const DISPLAY_LIMIT: usize = 5 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct BodyOmitted {
@@ -369,6 +369,7 @@ struct ResponseKey {
     id: u64,
     hex: bool,
     limit: usize,
+    omitted: Option<usize>,
     streamed: Option<StreamCapture>,
 }
 
@@ -386,6 +387,7 @@ impl ResponseCache {
             id,
             hex,
             limit,
+            omitted,
             streamed,
         };
         if let Some((cached, text)) = &self.entry
@@ -393,19 +395,22 @@ impl ResponseCache {
         {
             return text.clone();
         }
-        let text: Arc<str> = match (streamed.map(|stream| stream.reason), omitted) {
-            (Some(StreamReason::CaptureLimit), _) => "[Body too large to be displayed]".into(),
-            (Some(StreamReason::Policy), _) => "[Streaming response body omitted]".into(),
-            (None, Some(size)) => format!(
-                "{}{}",
-                String::from_utf8_lossy(bytes),
-                BodyOmitted {
-                    bytes: size,
-                    at_least: false
-                }
-                .notice(),
-            ),
-            (None, None) => display(bytes, hex, limit),
+        // For streamed and omitted captures, the stored bytes are the HTTP head.
+        let text: Arc<str> = if let Some(stream) = streamed {
+            let notice = match stream.reason {
+                StreamReason::CaptureLimit => "[Body too large to be displayed]",
+                StreamReason::Policy => "[Streaming response body omitted]",
+            };
+            format!("{}{notice}", String::from_utf8_lossy(bytes))
+        } else if let Some(size) = omitted {
+            let notice = BodyOmitted {
+                bytes: size,
+                at_least: false,
+            }
+            .notice();
+            format!("{}{notice}", String::from_utf8_lossy(bytes))
+        } else {
+            display(bytes, hex, limit)
         }
         .into();
         self.entry = Some((key, text.clone()));
@@ -419,7 +424,7 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    fn live_response_shows_only_the_notice_and_refreshes_on_completion() {
+    fn live_response_keeps_headers_and_refreshes_on_completion() {
         let mut cache = ResponseCache::default();
         let head = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
         let active = StreamCapture {
@@ -428,7 +433,10 @@ mod tests {
             body_bytes: None,
         };
         let first = cache.get(1, head, None, Some(active), false, 1024);
-        assert_eq!(&*first, "[Streaming response body omitted]");
+        assert_eq!(
+            &*first,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n[Streaming response body omitted]"
+        );
         let complete = StreamCapture {
             body_bytes: Some(128),
             ..active
@@ -440,10 +448,12 @@ mod tests {
             reason: StreamReason::CaptureLimit,
             ..complete
         };
-        assert_eq!(
-            &*cache.get(1, head, None, Some(oversized), true, 1024),
-            "[Body too large to be displayed]"
-        );
+        for hex in [false, true] {
+            assert_eq!(
+                &*cache.get(1, head, None, Some(oversized), hex, 1024),
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n[Body too large to be displayed]"
+            );
+        }
     }
 
     #[test]
@@ -459,7 +469,8 @@ mod tests {
     }
 
     #[test]
-    fn display_guard_keeps_headers_and_only_omits_bodies_above_three_mib() {
+    fn display_guard_keeps_headers_and_only_omits_bodies_above_five_mib() {
+        assert_eq!(DISPLAY_LIMIT, 5 * 1024 * 1024);
         for length in [DISPLAY_LIMIT - 1, DISPLAY_LIMIT, DISPLAY_LIMIT + 1] {
             let mut message = Message::parse(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Test: visible\r\n\r\n",
@@ -484,6 +495,21 @@ mod tests {
                 }
             }
             assert_eq!(message.body.len(), length);
+        }
+    }
+
+    #[test]
+    fn oversized_history_request_keeps_headers_in_text_and_hex() {
+        let mut cache = ResponseCache::default();
+        let head = "POST /upload HTTP/1.1\r\nHost: example.test\r\n\r\n";
+        let mut bytes = head.as_bytes().to_vec();
+        let length = DISPLAY_LIMIT + 1;
+        bytes.resize(bytes.len() + length, 0xff);
+        for hex in [false, true] {
+            assert_eq!(
+                &*cache.get(1, &bytes, None, None, hex, 32 * 1024 * 1024),
+                format!("{head}[Body too large to be displayed ({length} bytes)]")
+            );
         }
     }
 

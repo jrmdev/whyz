@@ -37,7 +37,9 @@ cargo run --release -- --project assessment.whyz
 2. Alternatively, select **Start listener**, set `127.0.0.1:8080` as the HTTP and HTTPS proxy of another browser or device, and trust the public CA certificate exported from **Proxy**.
 3. Add your target to scope, then inspect traffic in **History** or send requests to **Repeater**, **Intruder**, **Scanner**, **Decoder** or **Comparer**.
 
-For mutual TLS, open **Proxy → Client TLS certificates**, enter an exact hostname or IP address, choose a `.p12` or `.pfx` file, enter its password if needed, and select **Add certificate**. Whyz uses the enabled identity for new TLS connections to that host on any port, including requests from Repeater. Subdomains need separate entries. Disable or remove a row to stop using it. Certificates stay in memory for the current project session and must be reloaded after reopening the project.
+For mutual TLS, open **Proxy → Client TLS certificates**, enter an exact hostname or IP address, choose a `.p12` or `.pfx` file, enter its password if needed, and select **Add certificate**. Whyz uses the enabled identity for new TLS connections to that host on any port, including requests from Repeater. Subdomains need separate entries. Disable or remove a row to stop using it. Listener settings, match-and-replace rules, client identities and their enabled states are saved in each project. The Whyz proxy CA remains application-wide.
+
+Projects store the PKCS#12 path and certificate metadata only. Keep the original file on disk. On reopening, Whyz unchecks entries for missing or changed files and files from another computer. Use **Locate file** to reconnect them. For password-protected files, select **Unlock**, enter the password, then select **Load certificate**. Whyz does not save the password or private key.
 
 Passive scanning is enabled by default for new projects and analyzes new in-scope exchanges without sending additional requests. Active scans reuse captured credentials; intrusive checks require explicit enablement. Scanner does not automatically crawl, log in, or execute a browser.
 

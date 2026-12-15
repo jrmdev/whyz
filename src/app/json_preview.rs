@@ -1,4 +1,4 @@
-//! Whitespace-only JSON previews; never replace an editable message buffer.
+//! Whitespace-only JSON formatting that preserves the original tokens.
 use eframe::egui;
 use serde::Deserialize as _;
 use std::{collections::VecDeque, sync::Arc};
@@ -25,6 +25,11 @@ pub(super) fn configure(ctx: &egui::Context, enabled: bool, project: usize) {
             data.remove::<Cache>(egui::Id::new("json-preview-cache"));
         }
     });
+}
+
+pub(super) fn enabled(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<Config>(egui::Id::new("json-preview-config")))
+        .is_some_and(|config| config.enabled)
 }
 
 pub(super) fn preview(
@@ -106,41 +111,49 @@ fn format_message(text: &str) -> Option<String> {
         .skip(1)
         .filter_map(|line| line.split_once(':'))
         .find(|(name, _)| name.eq_ignore_ascii_case("Content-Type"))?
-        .1
-        .split(';')
-        .next()?
-        .trim()
-        .to_ascii_lowercase();
-    if content_type != "application/json"
-        && content_type != "text/json"
-        && !content_type.ends_with("+json")
-    {
-        return None;
-    }
-    format_json(headers, body)
+        .1;
+    is_json(content_type).then(|| format_json(headers, body))?
 }
 
-fn format_json(headers: &str, body: &str) -> Option<String> {
+pub(super) fn is_json(content_type: &str) -> bool {
+    let content_type = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    matches!(content_type.as_str(), "application/json" | "text/json")
+        || content_type.ends_with("+json")
+}
+
+pub(super) fn minify(body: &str) -> Option<Vec<u8>> {
     let mut deserializer = serde_json::Deserializer::from_str(body);
     serde::de::IgnoredAny::deserialize(&mut deserializer).ok()?;
     deserializer.end().ok()?;
     // Validate with serde, then preserve the original tokens, including duplicate
     // keys, ordering, escape sequences, and exact numeric representations.
-    let tokens: Vec<u8> = body
-        .bytes()
-        .scan((false, false), |(string, escaped), byte| {
-            let in_string = *string;
-            if *escaped {
-                *escaped = false;
-            } else if *string && byte == b'\\' {
-                *escaped = true;
-            } else if byte == b'"' {
-                *string = !*string;
-            }
-            Some((byte, in_string))
-        })
-        .filter_map(|(byte, in_string)| (in_string || !byte.is_ascii_whitespace()).then_some(byte))
-        .collect();
+    Some(
+        body.bytes()
+            .scan((false, false), |(string, escaped), byte| {
+                let in_string = *string;
+                if *escaped {
+                    *escaped = false;
+                } else if *string && byte == b'\\' {
+                    *escaped = true;
+                } else if byte == b'"' {
+                    *string = !*string;
+                }
+                Some((byte, in_string))
+            })
+            .filter_map(|(byte, in_string)| {
+                (in_string || !byte.is_ascii_whitespace()).then_some(byte)
+            })
+            .collect(),
+    )
+}
+
+fn format_json(headers: &str, body: &str) -> Option<String> {
+    let tokens = minify(body)?;
     let mut out = headers.as_bytes().to_vec();
     let mut depth = 0usize;
     let mut string = false;
@@ -262,7 +275,7 @@ mod tests {
         }
         let text = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n[{}0]",
-            "0,".repeat(700_000)
+            "0,".repeat(super::super::response_content::DISPLAY_LIMIT / 5 + 1)
         );
         assert!(format_message(&text).is_none());
     }

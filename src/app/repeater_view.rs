@@ -3,13 +3,130 @@
 use super::comparer_view::Slot;
 use super::{
     Event, Workbench, decode_editor, editable, editor_context, editor_menu, hex_headers,
-    http_editor::{Find, editable_http_editor, http_editor},
-    split_panes, subsection_heading,
+    http_editor::{Find, http_editor, request_editor},
+    json_preview, split_panes, subsection_heading,
 };
 use crate::engine::Stage;
 use crate::model::{Exchange, RepeaterTab};
 use crate::plugins::Surface;
 use eframe::egui::{self, RichText};
+
+// Keep a single editable rendering. Reformatting on every keystroke would
+// move the cursor and discard whitespace while a JSON edit is in progress.
+#[derive(Default)]
+pub(super) struct RequestDraft {
+    source: Option<egui::Id>,
+    text: Option<String>,
+    gzip: bool,
+}
+
+fn gzip(message: &crate::http::Message) -> bool {
+    message.header("Content-Encoding").is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "gzip" | "x-gzip"
+        )
+    })
+}
+
+fn compress(body: &[u8]) -> std::io::Result<Vec<u8>> {
+    use std::io::Write;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(body)?;
+    encoder.finish()
+}
+
+fn send_request(tab: &RepeaterTab, beautify: bool) -> anyhow::Result<crate::http::Message> {
+    let mut request = decode_editor(&tab.request, tab.request_hex)?;
+    if !beautify
+        || !request
+            .header("Content-Type")
+            .is_some_and(json_preview::is_json)
+    {
+        return Ok(request);
+    }
+    let decoded = gzip(&request)
+        .then(|| super::response_content::decoded(&request, super::response_content::DISPLAY_LIMIT))
+        .flatten();
+    let body = &decoded.as_ref().unwrap_or(&request).body;
+    if let Ok(text) = std::str::from_utf8(body)
+        && let Some(compact) = json_preview::minify(text)
+        && compact != *body
+    {
+        request.body = if decoded.is_some() {
+            compress(&compact)?
+        } else {
+            compact
+        };
+        request.normalize_length();
+    }
+    Ok(request)
+}
+
+impl RequestDraft {
+    fn source(tab: &RepeaterTab, enabled: bool) -> egui::Id {
+        egui::Id::new((tab.id, tab.request_hex, &tab.request, enabled))
+    }
+
+    fn sync(&mut self, ctx: &egui::Context, tab: &RepeaterTab) {
+        let enabled = json_preview::enabled(ctx);
+        let source = Self::source(tab, enabled);
+        if self.source == Some(source) {
+            return;
+        }
+        self.source = Some(source);
+        self.text = None;
+        self.gzip = false;
+        if !enabled {
+            return;
+        }
+        let decoded;
+        let text = if tab.request_hex {
+            let Ok(mut message) = decode_editor(&tab.request, true) else {
+                return;
+            };
+            if !gzip(&message) {
+                return;
+            }
+            let Some(preview) =
+                super::response_content::decoded(&message, super::response_content::DISPLAY_LIMIT)
+            else {
+                return;
+            };
+            // Keep the encoding header editable while displaying the expanded body.
+            message.body = preview.body;
+            let Ok(text) = String::from_utf8(message.encode()) else {
+                return;
+            };
+            decoded = text;
+            self.gzip = true;
+            &decoded
+        } else {
+            &tab.request
+        };
+        self.text = json_preview::preview(ctx, egui::Id::new(("repeater", tab.id)), text)
+            .map(|(_, formatted)| formatted.to_string());
+    }
+
+    fn store_edit(&mut self, tab: &mut RepeaterTab) -> anyhow::Result<()> {
+        let Some(text) = &self.text else {
+            return Ok(());
+        };
+        if self.gzip
+            && let Ok(mut message) = decode_editor(text, false)
+            && gzip(&message)
+        {
+            message.body = compress(&message.body)?;
+            message.normalize_length();
+            (tab.request, tab.request_hex) = editable(&message.encode());
+        } else {
+            tab.request.clone_from(text);
+            tab.request_hex = false;
+        }
+        self.source = Some(Self::source(tab, true));
+        Ok(())
+    }
+}
 
 /// Apply the UI's edits (`edited`, made from the `original` snapshot) to the
 /// project's `current` tabs, keeping concurrent additions and sends.
@@ -282,7 +399,7 @@ impl Workbench {
                 ui.text_edit_singleline(&mut tab.destination);
                 let busy = self.repeater_busy.contains(&tab.id);
                 if ui.add_enabled(!busy, egui::Button::new("Send")).clicked() {
-                    let parsed = decode_editor(&tab.request, tab.request_hex).and_then(|r| {
+                    let parsed = send_request(tab, json_preview::enabled(ui.ctx())).and_then(|r| {
                         Ok((r, crate::model::Destination::from_url(&tab.destination)?))
                     });
                     if let Some((request, dest)) = self.report(parsed) {
@@ -387,23 +504,36 @@ impl Workbench {
                     )
                 })
                 .unwrap_or_default();
+            self.repeater_draft.sync(ui.ctx(), tab);
+            let formatted = self.repeater_draft.text.is_some();
             let headers = hex_headers(
                 &mut request_ui,
                 &tab.request,
-                tab.request_hex,
+                tab.request_hex && !formatted,
                 ("repeater-headers", tab.id, self.repeater_flow),
             );
-            let request_output = editable_http_editor(
+            let document = ("repeater-request", tab.id, self.repeater_flow);
+            let find = if formatted && self.repeater_draft.gzip {
+                Find::Text(Stage::Request)
+            } else {
+                Find::WithHex(Stage::Request, &mut tab.request_hex)
+            };
+            let request_output = request_editor(
                 &mut request_ui,
-                &mut tab.request,
-                (
-                    "repeater-request",
-                    tab.id,
-                    self.repeater_flow,
-                    tab.request_hex,
-                ),
-                Find::WithHex(Stage::Request, &mut tab.request_hex),
+                self.repeater_draft
+                    .text
+                    .as_mut()
+                    .unwrap_or(&mut tab.request),
+                document,
+                find,
             );
+            if request_output.inner.response.changed() && formatted {
+                let result = self.repeater_draft.store_edit(tab);
+                self.report(result);
+                if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))) {
+                    self.repeater_draft.source = None;
+                }
+            }
             let snapshot = || editor_context::repeater(tab);
             let action = self
                 .plugin_editor_menu(
@@ -475,6 +605,62 @@ mod tests {
             name: name.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn send_minifies_only_valid_json_and_preserves_the_draft() {
+        let mut tab = tab(1, "json");
+        let body = r#"{ "n": 1e+02, "n": 2, "s": "a b \"c\"" }"#;
+        tab.request = format!(
+            "POST / HTTP/1.1\r\nContent-Type: application/problem+json; charset=utf-8\r\nContent-Length: 999\r\n\r\n{body}"
+        );
+        let original = tab.request.clone();
+        let sent = send_request(&tab, true).unwrap();
+        assert_eq!(sent.body, br#"{"n":1e+02,"n":2,"s":"a b \"c\""}"#);
+        assert_eq!(
+            sent.header("Content-Length").unwrap(),
+            sent.body.len().to_string()
+        );
+        assert_eq!(tab.request, original);
+        assert_eq!(send_request(&tab, false).unwrap().body, body.as_bytes());
+        tab.request = original.replace("application/problem+json", "text/plain");
+        assert_eq!(send_request(&tab, true).unwrap().body, body.as_bytes());
+        tab.request = original.replace(body, "{ invalid }");
+        assert_eq!(send_request(&tab, true).unwrap().body, b"{ invalid }");
+    }
+
+    #[test]
+    fn compressed_json_preview_keeps_the_original_repeater_request() {
+        use std::io::Write;
+        let ctx = egui::Context::default();
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(br#"{"value":1}"#).unwrap();
+        let mut bytes =
+            b"POST / HTTP/1.1\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\n\r\n"
+                .to_vec();
+        bytes.extend(encoder.finish().unwrap());
+        let mut tab = tab(1, "gzip");
+        (tab.request, tab.request_hex) = editable(&bytes);
+        assert!(tab.request_hex);
+        let mut draft = RequestDraft::default();
+        json_preview::configure(&ctx, true, 1);
+        draft.sync(&ctx, &tab);
+        let text = draft.text.as_mut().unwrap();
+        assert!(text.ends_with("{\n  \"value\": 1\n}"));
+        assert_eq!(send_request(&tab, true).unwrap().encode(), bytes);
+        *text = text.replace(": 1", ": 42");
+        draft.store_edit(&mut tab).unwrap();
+        let request = send_request(&tab, true).unwrap();
+        assert!(gzip(&request));
+        assert_eq!(
+            super::super::response_content::decoded(&request, 4096)
+                .unwrap()
+                .body,
+            br#"{"value":42}"#
+        );
+        json_preview::configure(&ctx, false, 1);
+        draft.sync(&ctx, &tab);
+        assert!(draft.text.is_none());
     }
 
     #[test]

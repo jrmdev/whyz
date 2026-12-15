@@ -28,8 +28,7 @@ pub(super) fn http_editor(
     editor(ui, text, document, Content::Http, find)
 }
 
-/// Keep the request draft editable even when its body can be previewed as JSON.
-pub(super) fn editable_http_editor(
+pub(super) fn request_editor(
     ui: &mut egui::Ui,
     text: &mut String,
     document: impl std::hash::Hash,
@@ -37,6 +36,20 @@ pub(super) fn editable_http_editor(
 ) -> egui::scroll_area::ScrollAreaOutput<egui::text_edit::TextEditOutput> {
     let id = ui.make_persistent_id(("http-editor", document));
     render(ui, text, id, highlight::Kind::Http, Some(find))
+}
+
+fn show_preview(ui: &mut egui::Ui, key: egui::Id) -> bool {
+    let id = key.with("edit");
+    let editing = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
+    if ui
+        .button(if editing { "Preview" } else { "Edit" })
+        .clicked()
+    {
+        ui.data_mut(|data| data.insert_temp(id, !editing));
+        editing
+    } else {
+        !editing
+    }
 }
 
 pub(super) fn websocket_editor(
@@ -94,17 +107,10 @@ fn editor(
         Content::Json => super::json_preview::preview_payload(ui.ctx(), id, text.as_str()),
         Content::Raw => None,
     };
-    if let Some((key, preview)) = preview {
-        let mut edit = ui
-            .data(|data| data.get_temp::<bool>(key.with("edit")))
-            .unwrap_or(false);
-        if text.is_mutable() && ui.button(if edit { "Preview" } else { "Edit" }).clicked() {
-            edit = !edit;
-        }
-        ui.data_mut(|data| data.insert_temp(key.with("edit"), edit));
-        if !text.is_mutable() || !edit {
-            return render(ui, &mut preview.as_ref(), key, kind, find);
-        }
+    if let Some((key, preview)) = preview
+        && (!text.is_mutable() || show_preview(ui, key))
+    {
+        return render(ui, &mut preview.as_ref(), key, kind, find);
     }
     render(ui, text, id, kind, find)
 }

@@ -198,8 +198,11 @@ pub(crate) async fn connect_tls(
     let builder = ClientConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()?
         .with_root_certificates(roots);
-    let mut config = match identity.filter(|cert| cert.enabled) {
-        Some(cert) => builder.with_client_cert_resolver(cert.resolver.clone()),
+    let mut config = match identity
+        .filter(|cert| cert.enabled)
+        .and_then(|cert| cert.resolver.clone())
+    {
+        Some(resolver) => builder.with_client_cert_resolver(resolver),
         None => builder.with_no_client_auth(),
     };
     config.alpn_protocols = alpn;

@@ -10,6 +10,8 @@ use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 use std::sync::{Arc, atomic::Ordering};
 
+const PAYLOAD_DISPLAY_LIMIT: usize = 3 * 1024 * 1024;
+
 pub(super) enum Action {
     Delete(u64),
     Export(u64),
@@ -172,7 +174,7 @@ impl State {
             } else {
                 &message.original
             };
-            if bytes.len() > super::response_content::DISPLAY_LIMIT {
+            if bytes.len() > PAYLOAD_DISPLAY_LIMIT {
                 format!(
                     "[Payload too large to be displayed ({} bytes)]",
                     bytes.len()
@@ -576,7 +578,7 @@ impl State {
     }
     fn load(&mut self, item: &websocket::Intercepted) {
         self.pending_id = Some(item.id);
-        self.hidden = item.payload.len() > super::response_content::DISPLAY_LIMIT;
+        self.hidden = item.payload.len() > PAYLOAD_DISPLAY_LIMIT;
         if self.hidden {
             self.edit.clear();
             self.edit_hex = false;
@@ -831,7 +833,7 @@ mod tests {
             url: "http://example.test/socket".into(),
             direction: Direction::ClientToServer,
             kind: Kind::Binary,
-            payload: vec![255; super::super::response_content::DISPLAY_LIMIT + 1].into(),
+            payload: vec![255; PAYLOAD_DISPLAY_LIMIT + 1].into(),
         };
         let mut state = State::default();
         state.load(&item);
