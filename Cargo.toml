@@ -1,6 +1,6 @@
 [package]
 name = "whyz-workbench"
-version = "0.3.10"
+version = "0.3.14"
 edition = "2024"
 rust-version = "1.96"
 license = "MIT"
