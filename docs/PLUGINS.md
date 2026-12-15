@@ -17,8 +17,6 @@ curl --noproxy "" --proxy http://127.0.0.1:8080 --verbose http://127.0.0.1:8000/
 - [Copy raw HTTP](../examples/plugins/copy-raw-http.luau) adds the relevant clipboard actions under **Plugins**. Try a request or response pane, or right-click the exchange in **History**. The bytes represent Whyz’s stored or edited HTTP message. Binary clipboard output uses reversible hex.
 - [Demo headers](../examples/plugins/demo-headers.luau) adds `X-Whyz-Demo: luau` to Proxy requests and responses for loopback origins. Expand the History exchange to see the request header and inspect the response using curl. This plugin uses HTTP hooks only.
 - [Traffic counts](../examples/plugins/traffic-counts.luau) counts completed sends observed by its worker. Right-click a **History** row and choose **Plugins → Copy traffic counts**, then paste the result. Disable and enable it again to reset the counters.
-- [Copy evidence](../examples/plugins/copy-evidence.luau) copies the full request and response under `Request:` and `Response:` headings. Right-click a completed History row or a pane with both messages available. Binary clipboard output uses reversible hex.
-- [Copy slab command](../examples/plugins/copy-slab-command.luau) copies a PowerShell 7.3+ command for a complete HTTPS request with a text body. It combines Cookie headers in `-c`, emits one `-h` per other header in capture order, and omits Content-Length, Host, and Accept. It uses `-d` for a request body and for an empty POST.
 
 In headless proxy mode, pass `--enable-plugins` alongside `--headless` to run approved HTTP hooks from the same configuration. The GUI is used to install and approve plugins.
 
