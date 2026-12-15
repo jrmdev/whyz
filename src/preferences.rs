@@ -45,9 +45,7 @@ impl Default for EditorFont {
 /// Whyz's configuration directory: `WHYZ_CONFIG_DIR`, or
 /// `<platform config dir>/whyz` (for example `~/.config/whyz`).
 pub fn config_dir() -> Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("WHYZ_CONFIG_DIR")
-        .filter(|d| !d.is_empty())
-    {
+    if let Some(dir) = std::env::var_os("WHYZ_CONFIG_DIR").filter(|d| !d.is_empty()) {
         return Ok(PathBuf::from(dir));
     }
     Ok(dirs::config_dir()

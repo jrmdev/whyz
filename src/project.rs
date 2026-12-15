@@ -12,7 +12,8 @@ const FLOWS: TableDefinition<u64, &[u8]> = TableDefinition::new("exchanges");
 
 fn require_project_extension(path: &Path) -> Result<()> {
     ensure!(
-        path.extension().is_some_and(|extension| extension == "whyz"),
+        path.extension()
+            .is_some_and(|extension| extension == "whyz"),
         "Project file must end in .whyz: {}",
         path.display()
     );

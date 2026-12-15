@@ -612,10 +612,7 @@ impl Browser {
                     .prefix("whyz-browser-")
                     .tempdir()
                     .context("Create temporary browser profile")?;
-                std::fs::write(
-                    dir.path().join(PROFILE_MARKER),
-                    b"Temporary Whyz profile\n",
-                )?;
+                std::fs::write(dir.path().join(PROFILE_MARKER), b"Temporary Whyz profile\n")?;
                 Profile::Temporary(dir)
             }
             ProfileMode::Persistent => {

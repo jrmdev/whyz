@@ -1,7 +1,7 @@
 //! Authenticated Streamable HTTP endpoint for remote MCP clients.
 use super::{
     host::Host,
-    server::{WhyzServer, LocalBackend},
+    server::{LocalBackend, WhyzServer},
 };
 use anyhow::{Context, Result, ensure};
 use axum::{

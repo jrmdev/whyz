@@ -1,11 +1,11 @@
 #![cfg_attr(all(windows, feature = "gui"), windows_subsystem = "windows")]
 
 use anyhow::{Context, Result};
-use whyz::{engine::Engine, model::Destination, preferences::Preferences, project::Project};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+use whyz::{engine::Engine, model::Destination, preferences::Preferences, project::Project};
 struct Args {
     headless: bool,
     enable_plugins: bool,
