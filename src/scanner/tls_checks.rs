@@ -117,6 +117,7 @@ pub(super) async fn audit(engine: &Engine, scan: &ScanSettings, base: &Exchange)
             tcp,
             dest,
             vec![b"h2".to_vec(), b"http/1.1".to_vec()],
+            None, // Certificate inspection uses an unverified connection.
             Some(observer.clone()),
         )
         .await

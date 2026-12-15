@@ -1,6 +1,7 @@
 #[cfg(feature = "gui")]
 pub mod app;
 pub mod browser;
+pub mod client_tls;
 pub mod comparer;
 pub mod decoder;
 pub mod display_timezone;

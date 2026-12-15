@@ -527,9 +527,7 @@ impl Workbench {
         ui.label("1. Keep Whyz open. Use an encrypted private network or an HTTPS reverse proxy to protect the token and project data.");
         ui.label("2. Add a Streamable HTTP server in your MCP client using this URL and Authorization header. Replace YOUR_TOKEN with the copied token.");
         if wildcard {
-            ui.label(
-                "Replace WHYZ_IPV4 with an IPv4 address of this machine that the agent can reach.",
-            );
+            ui.label("Replace WHYZ_IPV4 with an IPv4 address of this machine that the agent can reach.");
         }
         ui.add(egui::Label::new(RichText::new(&json).monospace()));
         ui.horizontal(|ui| {

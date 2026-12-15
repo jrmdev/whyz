@@ -1,6 +1,6 @@
 [package]
 name = "whyz-workbench"
-version = "0.3.13"
+version = "0.3.10"
 edition = "2024"
 rust-version = "1.96"
 license = "MIT"
@@ -71,6 +71,7 @@ brotli = "9.1"
 ruzstd = "0.9"
 fontdb = { version = "0.24.0", optional = true }
 mlua = { version = "0.12.3", features = ["luau", "vendored"] }
+p12-keystore = "0.4.3"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

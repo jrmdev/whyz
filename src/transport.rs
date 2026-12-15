@@ -51,6 +51,9 @@ async fn connect_protocol(
         tcp,
         dest,
         alpn,
+        settings
+            .client_certificates
+            .get(&crate::client_tls::host_key(&dest.host)),
         (!settings.verify_tls).then(|| Arc::new(Unverified) as Arc<dyn ServerCertVerifier>),
     )
     .await?;
@@ -188,13 +191,17 @@ pub(crate) async fn connect_tls(
     tcp: TcpStream,
     dest: &Destination,
     alpn: Vec<Vec<u8>>,
+    identity: Option<&crate::client_tls::ClientCertificate>,
     verifier: Option<Arc<dyn ServerCertVerifier>>,
 ) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
     let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let mut config = ClientConfig::builder_with_provider(provider())
+    let builder = ClientConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        .with_root_certificates(roots);
+    let mut config = match identity.filter(|cert| cert.enabled) {
+        Some(cert) => builder.with_client_cert_resolver(cert.resolver.clone()),
+        None => builder.with_no_client_auth(),
+    };
     config.alpn_protocols = alpn;
     if let Some(verifier) = verifier {
         config.dangerous().set_certificate_verifier(verifier);

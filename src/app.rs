@@ -10,6 +10,7 @@ use crate::{
 use eframe::egui::{self, Color32, RichText};
 mod alerts;
 mod browser_view;
+mod client_certificates;
 mod comparer_view;
 mod decoder_view;
 mod editor_context;
@@ -30,6 +31,7 @@ mod request_copy;
 mod response_content;
 mod scanner_view;
 mod theme;
+mod timezone_picker;
 mod websocket_view;
 use alerts::{Alerts, Level};
 use history_export::{ExportOutcome, HistoryExport};
@@ -75,6 +77,7 @@ enum FileAction {
     NewProject,
     SaveProject,
     ExportCertificate,
+    ClientCertificate,
     LoadPayloadSet(usize),
     BrowserExecutable,
     LoadPlugin,
@@ -100,6 +103,10 @@ enum SwitchChoice {
 }
 enum Event {
     FileDialog(FileAction, Option<PathBuf>),
+    ClientCertificate(
+        std::sync::Weak<Engine>,
+        Result<(String, crate::client_tls::ClientCertificate)>,
+    ),
     Started(Result<Listener>),
     Repeater(u64, Result<Exchange>),
     AttackDone(Result<usize>),
@@ -124,6 +131,7 @@ pub struct Workbench {
     opening_project: Option<OpeningProject>,
     switch_state: Option<SwitchState>,
     settings_json: String,
+    client_certificate: client_certificates::Draft,
     fallback_text: String,
     fallback_dirty: bool,
     scope_include: String,
@@ -145,6 +153,7 @@ pub struct Workbench {
     history_response_hex: bool,
     intruder_hex: bool,
     target_hex: bool,
+    request_cache: ResponseCache,
     response_cache: ResponseCache,
     message: String,
     intercept_id: Option<u64>,
@@ -165,6 +174,7 @@ pub struct Workbench {
     websocket_view: websocket_view::State,
     websocket_intercept: bool,
     timezone_search: String,
+    pending_font_size: Option<f32>,
     scanner_view: scanner_view::State,
     browser: browser_view::State,
     mcp: Arc<crate::mcp::host::Host>,
@@ -649,6 +659,7 @@ impl Workbench {
             fallback_text: inputs.fallback_text,
             fallback_dirty: false,
             settings_json: inputs.settings_json,
+            client_certificate: Default::default(),
             scope_include: inputs.scope_include,
             scope_exclude: inputs.scope_exclude,
             rows: vec![],
@@ -668,6 +679,7 @@ impl Workbench {
             history_response_hex: false,
             intruder_hex: false,
             target_hex: false,
+            request_cache: ResponseCache::default(),
             response_cache: ResponseCache::default(),
             message: String::new(),
             intercept_id: None,
@@ -686,6 +698,7 @@ impl Workbench {
             websocket_view: websocket_view::State::default(),
             websocket_intercept: false,
             timezone_search: String::new(),
+            pending_font_size: None,
             scanner_view: scanner_view::State::default(),
             browser: browser_view::State::default(),
             mcp,
@@ -737,6 +750,11 @@ impl Workbench {
                         && matches!(self.switch_state, Some(SwitchState::Saving(_)))
                     {
                         self.switch_state = None;
+                    }
+                }
+                Event::ClientCertificate(engine, result) => {
+                    if engine.ptr_eq(&Arc::downgrade(&self.engine)) {
+                        self.finish_client_certificate(result);
                     }
                 }
                 Event::Started(result) => {
@@ -823,6 +841,7 @@ impl Workbench {
     fn apply_settings(&mut self) -> bool {
         let result = (|| -> Result<()> {
             let mut settings: crate::model::Settings = serde_json::from_str(&self.settings_json)?;
+            settings.client_certificates = self.engine.settings().client_certificates;
             if self.fallback_dirty {
                 settings.fallback = if self.fallback_text.is_empty() {
                     None
@@ -915,10 +934,12 @@ impl Workbench {
         self.history_selection = Default::default();
         self.history_viewport = Default::default();
         self.history_export = None;
+        self.request_cache = ResponseCache::default();
         self.response_cache = ResponseCache::default();
         (self.repeater_tab, self.repeater_flow) = inputs.repeater;
         self.intercept_id = None;
         self.settings_json = inputs.settings_json;
+        self.client_certificate = Default::default();
         self.fallback_text = inputs.fallback_text;
         self.fallback_dirty = false;
         self.scope_include = inputs.scope_include;
@@ -983,6 +1004,10 @@ impl Workbench {
                     .add_filter("Whyz project", &["whyz"])
                     .set_file_name("project.whyz")
                     .save_file(),
+                FileAction::ClientCertificate => rfd::FileDialog::new()
+                    .set_title("Choose a client TLS certificate")
+                    .add_filter("PKCS#12", &["p12", "pfx"])
+                    .pick_file(),
                 FileAction::ExportCertificate => rfd::FileDialog::new()
                     .set_title("Export public CA certificate")
                     .add_filter("PEM certificate", &["pem"])
@@ -1055,6 +1080,10 @@ impl Workbench {
                         format!("Messages exported to {}", path.display()),
                     );
                 }
+            }
+            FileAction::ClientCertificate => {
+                self.client_certificate.path = Some(path);
+                self.client_certificate.password.clear();
             }
             FileAction::BrowserExecutable => self.complete_browser_pick(path),
             FileAction::LoadPlugin => self.install_plugin(crate::plugins::Origin::File(path)),
@@ -1189,85 +1218,38 @@ impl Workbench {
                 }
             });
         if scheme != previous {
+            // Saving reloads preferences that another window may have changed.
+            let old_font = self.preferences.editor_font().clone();
             let result = self.preferences.set_scheme(scheme);
             if self.report(result).is_some() {
                 theme::apply(ui.ctx(), scheme);
-                editor_font::apply(ui.ctx(), self.preferences.editor_font());
+                if self.preferences.editor_font() != &old_font {
+                    editor_font::apply(ui.ctx(), self.preferences.editor_font());
+                }
             }
         }
         ui.weak("The color scheme applies to all projects.");
         ui.add_space(12.0);
         subsection_heading(ui, "Editor font");
-        let mut font = self.preferences.editor_font().clone();
-        let previous = font.clone();
-        egui::ComboBox::from_id_salt("global-editor-font")
-            .selected_text(if font.face.is_empty() {
-                "Default monospace"
-            } else {
-                &font.face
-            })
-            .height(300.0)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut font.face, String::new(), "Default monospace");
-                for face in editor_font::faces() {
-                    ui.selectable_value(&mut font.face, face.clone(), face);
-                }
-            });
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::DragValue::new(&mut font.size)
-                    .range(8.0..=36.0)
-                    .speed(0.5)
-                    .suffix(" pt"),
-            );
-        });
-        if font != previous {
-            let result = self.preferences.set_editor_font(font.clone());
+        let saved = self.preferences.editor_font();
+        if let Some(font) = editor_font::picker(ui, saved, &mut self.pending_font_size) {
+            let face_changed = font.face != saved.face;
+            let result = self.preferences.set_editor_font(font);
             if self.report(result).is_some() {
-                editor_font::apply(ui.ctx(), &font);
+                let font = self.preferences.editor_font();
+                if face_changed {
+                    editor_font::apply(ui.ctx(), font);
+                } else {
+                    editor_font::apply_size(ui.ctx(), font.size);
+                }
             }
         }
         ui.weak("Applies to editors across all projects.");
         ui.add_space(12.0);
         subsection_heading(ui, "Timezone");
-        let mut timezone = self.preferences.timezone();
-        let previous = timezone;
-        egui::ComboBox::from_label("Display timezone")
-            .selected_text(timezone.label())
-            .width(280.0)
-            .height(300.0)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show_ui(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.timezone_search)
-                        .hint_text("Search timezones"),
-                );
-                let query = self.timezone_search.to_lowercase();
-                for option in [DisplayTimezone::Utc, DisplayTimezone::Local] {
-                    if option.label().to_lowercase().contains(&query)
-                        && ui
-                            .selectable_value(&mut timezone, option, option.label())
-                            .clicked()
-                    {
-                        ui.close();
-                    }
-                }
-                for zone in chrono_tz::TZ_VARIANTS {
-                    if zone != chrono_tz::UTC
-                        && zone.name().to_lowercase().contains(&query)
-                        && ui
-                            .selectable_value(
-                                &mut timezone,
-                                DisplayTimezone::Named(zone),
-                                zone.name(),
-                            )
-                            .clicked()
-                    {
-                        ui.close();
-                    }
-                }
-            });
-        if timezone != previous {
+        if let Some(timezone) =
+            timezone_picker::picker(ui, self.preferences.timezone(), &mut self.timezone_search)
+        {
             let result = self.preferences.set_timezone(timezone);
             self.report(result);
         }
@@ -1819,14 +1801,23 @@ impl Workbench {
             ui.checkbox(response_hex, "Hex");
         }
         let show_request_hex = request_hex.as_deref().copied().unwrap_or(*response_hex);
-        let request = message_view(&flow.request, show_request_hex);
+        let limit = self.engine.settings().max_message_bytes;
+        let history_request;
+        let request = if matches!(view, ExchangeView::History) {
+            history_request =
+                self.request_cache
+                    .get(flow.id, &flow.request, None, None, show_request_hex, limit);
+            std::borrow::Cow::Borrowed(history_request.as_ref())
+        } else {
+            message_view(&flow.request, show_request_hex)
+        };
         let response = self.response_cache.get(
             flow.id,
             &flow.response,
             flow.omitted_response_body_bytes,
             flow.streamed_response,
             *response_hex,
-            self.engine.settings().max_message_bytes,
+            limit,
         );
         let [mut request_ui, mut response_ui] = split_panes(ui, "flow-editors", false, 0.5);
         let show_rule_changes = matches!(view, ExchangeView::History);
@@ -2180,8 +2171,8 @@ impl Workbench {
     }
     fn load_intercept(&mut self, item: &crate::engine::Intercepted) {
         self.intercept_id = Some(item.id);
-        self.intercept_omission =
-            response_content::intercept_omission(item, self.engine.settings().max_message_bytes);
+        let limit = self.engine.settings().max_message_bytes;
+        self.intercept_omission = response_content::intercept_omission(item, limit);
         if self.intercept_omission.is_some() {
             let headers = Message {
                 start: item.message.start.clone(),
@@ -2193,11 +2184,7 @@ impl Workbench {
             self.intercept_hex = false;
             return;
         }
-        let preview = if item.stage == Stage::Response {
-            response_content::decoded(&item.message, self.engine.settings().max_message_bytes)
-        } else {
-            None
-        };
+        let preview = response_content::decoded(&item.message, limit);
         let (text, is_hex) = editable(&preview.as_ref().unwrap_or(&item.message).encode());
         self.intercept_edit = text;
         self.intercept_hex = is_hex;
@@ -2537,6 +2524,8 @@ impl Workbench {
             ui.separator();
             subsection_heading(ui, "CA certificate");
             self.public_ca(ui);
+            ui.separator();
+            self.client_certificates(ui);
             ui.separator();
             subsection_heading(ui, "Match and replace");
             let mut remove = None;
@@ -3533,6 +3522,80 @@ mod layout_tests {
         }
         assert!(app.switch_state.is_none());
         assert!(!app.engine.is_running());
+    }
+
+    #[test]
+    fn gzip_json_request_previews_preserve_wire_bytes_until_edited() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = test_workbench(dir.path());
+        let limit = app.engine.settings().max_message_bytes;
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gzip.write_all(br#"{"value":1}"#).unwrap();
+        let mut message = Message::parse(
+            b"POST / HTTP/1.1\r\nHost: example.test\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\n\r\n",
+        ).unwrap();
+        message.body = gzip.finish().unwrap();
+        message.normalize_length();
+        let bytes = message.encode();
+        let item = crate::engine::Intercepted {
+            id: 7,
+            stage: Stage::Request,
+            destination: crate::model::Destination::from_url("https://example.test").unwrap(),
+            message,
+            url: "https://example.test/".into(),
+            request: None,
+        };
+        app.load_intercept(&item);
+        assert!(!app.intercept_hex);
+        let history = app
+            .request_cache
+            .get(item.id, &bytes, None, None, false, limit);
+        let ctx = egui::Context::default();
+        for (pane, text) in [
+            ("history", history.as_ref()),
+            ("intercept", app.intercept_edit.as_str()),
+        ] {
+            assert!(text.ends_with(r#"{"value":1}"#));
+            let id = egui::Id::new(pane);
+            json_preview::configure(&ctx, true, 1);
+            let (_, pretty) = json_preview::preview(&ctx, id, text).unwrap();
+            assert!(pretty.ends_with("{\n  \"value\": 1\n}"));
+            json_preview::configure(&ctx, false, 1);
+            assert!(json_preview::preview(&ctx, id, text).is_none());
+        }
+        let raw = app
+            .request_cache
+            .get(item.id, &bytes, None, None, true, limit);
+        assert_eq!(raw.as_ref(), hex(&bytes));
+        let forward =
+            |text: &str| editor_context::intercept_forward(&item, text, false, limit).unwrap();
+        assert_eq!(forward(&app.intercept_edit).encode(), bytes);
+        let edited = forward(&app.intercept_edit.replace(":1}", ":2}"));
+        assert_eq!(edited.body, br#"{"value":2}"#);
+        assert!(edited.header("Content-Encoding").is_none());
+        assert_eq!(item.message.encode(), bytes);
+    }
+
+    #[test]
+    fn switching_projects_discards_client_certificate_draft_and_pending_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = test_workbench(dir.path());
+        let previous = Arc::downgrade(&app.engine);
+        app.complete_file_action(FileAction::ClientCertificate, dir.path().join("client.p12"));
+        app.client_certificate.password = "secret".into();
+        app.switch_project(Project::temporary(), None);
+        assert!(app.client_certificate.path.is_none());
+        assert!(app.client_certificate.password.is_empty());
+        app.tx
+            .send(Event::ClientCertificate(
+                previous,
+                Err(anyhow::anyhow!("stale import")),
+            ))
+            .unwrap();
+        app.refresh();
+        assert!(!app.message.contains("stale import"));
     }
 
     #[test]

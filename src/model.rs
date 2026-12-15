@@ -155,6 +155,8 @@ pub struct Settings {
     pub streaming_url_patterns: Vec<String>,
     pub max_message_bytes: usize,
     pub verify_tls: bool,
+    #[serde(skip)]
+    pub client_certificates: BTreeMap<String, crate::client_tls::ClientCertificate>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -176,6 +178,7 @@ impl Default for Settings {
             streaming_url_patterns: vec![],
             max_message_bytes: 32 * 1024 * 1024,
             verify_tls: true,
+            client_certificates: BTreeMap::new(),
         }
     }
 }

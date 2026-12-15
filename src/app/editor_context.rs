@@ -161,8 +161,7 @@ pub(super) fn intercept_forward(
     limit: usize,
 ) -> anyhow::Result<Message> {
     let edited = edited_intercept(item, text, is_hex, limit)?;
-    if item.stage == Stage::Response
-        && let Some(preview) = super::response_content::decoded(&item.message, limit)
+    if let Some(preview) = super::response_content::decoded(&item.message, limit)
         && edited == preview
     {
         // Inspecting a decoded preview without editing must forward the original bytes.

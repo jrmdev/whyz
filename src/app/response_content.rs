@@ -31,7 +31,9 @@ pub(super) fn intercept_omission(
     item: &crate::engine::Intercepted,
     limit: usize,
 ) -> Option<BodyOmitted> {
-    if item.stage != crate::engine::Stage::Response {
+    if item.stage == crate::engine::Stage::Request
+        && item.message.header("Content-Encoding").is_none()
+    {
         return None;
     }
     body_preview(&item.message, limit).omitted
@@ -265,7 +267,7 @@ fn zstd(mut bytes: &[u8], limit: usize) -> Result<Vec<u8>> {
 
 /// Decode a preview copy. Failure always leaves the original message available.
 pub(super) fn decoded(message: &Message, limit: usize) -> Option<Message> {
-    if !message.start.starts_with("HTTP/") || message.body.is_empty() {
+    if message.body.is_empty() {
         return None;
     }
     let encodings: Vec<_> = message
@@ -356,7 +358,7 @@ fn display(bytes: &[u8], hex: bool, limit: usize) -> String {
     super::http_editor::message_view(bytes, hex).into_owned()
 }
 
-/// Keep one rendered response and refresh it when streaming metadata changes.
+/// Keep one rendered HTTP message and refresh it when streaming metadata changes.
 #[derive(Default)]
 pub(super) struct ResponseCache {
     entry: Option<(ResponseKey, Arc<str>)>,
