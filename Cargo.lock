@@ -5322,7 +5322,7 @@ dependencies = [
 
 [[package]]
 name = "whyz-workbench"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "anyhow",
  "axum",

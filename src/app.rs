@@ -133,6 +133,8 @@ pub struct Workbench {
     settings_json: String,
     proxy_save_error: Option<String>,
     client_certificate: client_certificates::Draft,
+    dns_host: String,
+    dns_ip: String,
     fallback_text: String,
     fallback_dirty: bool,
     scope_include: String,
@@ -658,6 +660,8 @@ impl Workbench {
             file_dialog_open: false,
             opening_project: None,
             switch_state: None,
+            dns_host: String::new(),
+            dns_ip: String::new(),
             fallback_text: inputs.fallback_text,
             fallback_dirty: false,
             settings_json: inputs.settings_json,
@@ -953,6 +957,8 @@ impl Workbench {
         self.settings_json = inputs.settings_json;
         self.proxy_save_error = None;
         self.client_certificate = Default::default();
+        self.dns_host.clear();
+        self.dns_ip.clear();
         self.fallback_text = inputs.fallback_text;
         self.fallback_dirty = false;
         self.scope_include = inputs.scope_include;
@@ -2440,6 +2446,60 @@ impl Workbench {
         ui.separator();
         self.history(ui, true);
     }
+    fn dns_overrides(&mut self, ui: &mut egui::Ui, entries: &mut BTreeMap<String, String>) {
+        subsection_heading(ui, "DNS overrides");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Host");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.dns_host)
+                    .hint_text("api.example.com")
+                    .desired_width(200.0),
+            );
+            ui.label("IP address");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.dns_ip)
+                    .hint_text("IPv4 or IPv6")
+                    .desired_width(200.0),
+            );
+            let entry = dns_entry(&self.dns_host, &self.dns_ip);
+            let updating = entry
+                .as_ref()
+                .is_ok_and(|(host, _)| entries.contains_key(host));
+            let label = if updating {
+                "Update override"
+            } else {
+                "Add override"
+            };
+            if ui
+                .add_enabled(entry.is_ok(), egui::Button::new(label))
+                .clicked()
+            {
+                let (host, ip) = entry.unwrap();
+                entries.insert(host, ip);
+                self.dns_host.clear();
+                self.dns_ip.clear();
+            } else if let Err(error) = entry
+                && !self.dns_host.is_empty()
+                && !self.dns_ip.is_empty()
+            {
+                ui.colored_label(ui.visuals().error_fg_color, error.to_string());
+            }
+        });
+        entries.retain(|host, ip| {
+            ui.horizontal_wrapped(|ui| {
+                ui.monospace(host);
+                ui.label("→");
+                ui.monospace(ip.as_str());
+                if ui.button("Edit").clicked() {
+                    self.dns_host.clone_from(host);
+                    self.dns_ip.clone_from(ip);
+                }
+                !ui.button("Remove").clicked()
+            })
+            .inner
+        });
+    }
+
     fn settings(&mut self, ui: &mut egui::Ui) {
         ui.heading("Proxy");
         ui.horizontal(|ui| {
@@ -2583,6 +2643,8 @@ impl Workbench {
                     ..Default::default()
                 });
             }
+            ui.separator();
+            self.dns_overrides(ui, &mut s.dns_overrides);
             let after = serde_json::to_string_pretty(&s).unwrap();
             if before != after {
                 self.settings_json = after;
@@ -2590,9 +2652,13 @@ impl Workbench {
             }
         }
         egui::CollapsingHeader::new(
-            "Advanced JSON: DNS overrides, message limits, streaming, rule ordering",
+            "Advanced JSON: message limits, streaming, rule ordering",
         )
         .show(ui, |ui| {
+            ui.label(format!(
+                "max_message_bytes limits whole messages, including headers. The editor displays bodies up to {} MiB.",
+                response_content::DISPLAY_LIMIT / (1024 * 1024)
+            ));
             let before = self.settings_json.clone();
             editor(ui, &mut self.settings_json, 18, "settings-json");
             changed |= self.settings_json != before;
@@ -2614,6 +2680,19 @@ impl Workbench {
         ui.label("Invisible mode accepts origin-form HTTP and direct TLS with SNI. DNS overrides route redirected hosts back to the real server. When invisible mode is enabled, a fallback target can handle clients without Host/SNI.");
     }
 }
+fn dns_entry(host: &str, ip: &str) -> Result<(String, String)> {
+    let host = host.trim().to_ascii_lowercase();
+    anyhow::ensure!(
+        rustls::pki_types::ServerName::try_from(host.as_str()).is_ok(),
+        "Enter a host without a scheme, port or path"
+    );
+    let ip = ip
+        .trim()
+        .parse::<IpAddr>()
+        .map_err(|_| anyhow::anyhow!("Enter an IPv4 or IPv6 address"))?;
+    Ok((host, ip.to_string()))
+}
+
 fn proxy_listener_fields(ui: &mut egui::Ui, listen: &mut String) {
     let Ok(mut address) = listen.parse::<SocketAddr>() else {
         ui.colored_label(
@@ -3553,6 +3632,68 @@ mod layout_tests {
             Project::open_existing(&path).unwrap().workspace.name,
             "Updated before switching"
         );
+    }
+
+    #[test]
+    fn dns_controls_save_valid_overrides_per_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dns.whyz");
+        let mut app = test_workbench(dir.path());
+        app.switch_project(Project::create(&path).unwrap(), Some(path.clone()));
+        let ctx = egui::Context::default();
+        let frame = |app: &mut Workbench, events| {
+            ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| app.settings(ui));
+                },
+            )
+        };
+        let click = |app: &mut Workbench, label: &str| {
+            let pos = frame(app, vec![])
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .expect(label);
+            frame(app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+
+        app.dns_host = " API.test ".into();
+        app.dns_ip = "localhost".into();
+        click(&mut app, "Add override");
+        assert!(app.engine.settings().dns_overrides.is_empty());
+        app.dns_ip = "127.0.0.1".into();
+        click(&mut app, "Add override");
+        assert_eq!(app.engine.settings().dns_overrides["api.test"], "127.0.0.1");
+        click(&mut app, "Edit");
+        assert_eq!(app.dns_host, "api.test");
+        app.dns_ip = "::1".into();
+        click(&mut app, "Update override");
+        app.switch_project(Project::temporary(), None);
+        assert!(app.engine.settings().dns_overrides.is_empty());
+        app.switch_project(Project::open_existing(&path).unwrap(), Some(path));
+        assert_eq!(app.engine.settings().dns_overrides["api.test"], "::1");
+        click(&mut app, "Remove");
+        assert!(app.engine.settings().dns_overrides.is_empty());
     }
 
     #[test]
