@@ -1,6 +1,6 @@
 [package]
 name = "whyz-workbench"
-version = "0.3.17"
+version = "0.3.18"
 edition = "2024"
 rust-version = "1.96"
 license = "MIT"
@@ -18,12 +18,17 @@ path = "src/main.rs"
 [features]
 default = ["gui"]
 gui = [
+    "dep:ureq", "dep:zip", "dep:self-replace", "dep:semver",
     "dep:eframe", "dep:egui-wgpu", "dep:egui_extras", "dep:rfd", "dep:fontdb",
     "dep:axum", "dep:if-addrs", "dep:subtle", "dep:tokio-util",
     "rmcp/transport-streamable-http-server",
 ]
 
 [dependencies]
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"], optional = true }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"], optional = true }
+self-replace = { version = "1.5", optional = true }
+semver = { version = "1", optional = true }
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"], optional = true }
 base64 = "0.22"

@@ -318,25 +318,39 @@ fn main() -> Result<()> {
                 .context("Decode application icon")?;
             let options = eframe::NativeOptions {
                 viewport: eframe::egui::ViewportBuilder::default()
+                    .with_decorations(false)
                     .with_inner_size([1320.0, 880.0])
                     .with_min_inner_size([950.0, 650.0])
                     .with_icon(icon),
                 ..Default::default()
             };
+            let (restart, requested) = std::sync::mpsc::channel();
             eframe::run_native(
                 "Whyz Workbench",
                 options,
                 Box::new(move |cc| {
-                    Ok(Box::new(whyz::app::Workbench::new(
-                        cc,
-                        engine,
-                        runtime,
-                        args.project,
-                        preferences,
-                    )))
+                    let mut app =
+                        whyz::app::Workbench::new(cc, engine, runtime, args.project, preferences);
+                    app.check_for_updates(&cc.egui_ctx, restart);
+                    Ok(Box::new(app))
                 }),
             )
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+            // Wait for normal GUI shutdown to release the project database lock.
+            if let Ok((exe, project)) = requested.try_recv() {
+                let mut command = std::process::Command::new(exe);
+                if let Some(path) = project {
+                    command.arg("--project").arg(path);
+                }
+                if let Err(error) = command.spawn() {
+                    rfd::MessageDialog::new()
+                        .set_title("Whyz updated")
+                        .set_description(format!(
+                            "Restart failed ({error}). Please reopen Whyz manually."
+                        ))
+                        .show();
+                }
+            }
         }
         #[cfg(not(feature = "gui"))]
         anyhow::bail!("Built without GUI support. Use --headless.");

@@ -6,6 +6,10 @@ Built for speed, Whyz uses a native UI and asynchronous networking.
 
 Whyz project files use the `.whyz` extension.
 
+At startup, the desktop app checks [GitHub Releases](https://github.com/jrmdev/whyz/releases/latest) for a newer stable version. It downloads the matching ZIP in the background and verifies its SHA-256 digest before showing **Update** in the title bar. Offline checks fail silently.
+
+Select **Update** and choose **Later** or **Install and restart**. Save temporary projects first. Restarting stops running tasks and reopens the current saved project. Installation requires write access to the executable's folder.
+
 ## Tools
 
 - **Proxy** — Capture HTTP and HTTPS traffic through a local listener. Configure upstream HTTP or SOCKS5 proxies, TLS verification, match-and-replace rules, and the proxy CA certificate.
@@ -55,7 +59,7 @@ Press Ctrl-C to stop the listener. Run `whyz --help` for more options.
 
 1. Open **MCP** in Whyz and select **Enable MCP server**.
 2. Select **Connect an AI agent**. Choose **This machine** for stdio. For Streamable HTTP, choose a network address under **Listen interface**, set **Port** (default `8765`), select **Apply**, then choose **Another machine** to get the URL, bearer token and example configuration. **SSH** provides a stdio option for remote agents.
-3. Start or reconnect your client, then use Whyz's tools. For example, ask an agent: "Using Whyz, list the in-scope endpoints that take parameters and resend the last login request as another user."
+3. Start or reconnect your client, then use Whyz's tools. For example, ask an agent: "Using Whyz, summarize the in-scope requests in the captured history."
 
 MCP requests are limited to the target scope. New GUI settings allow sending requests by default. Select **Ask each time** to require approval. Stdio clients can also start active scans when enabled. Credential headers are shown to the client as `[REDACTED]` and restored by Whyz when requests are resent. Every call is recorded in the project's audit trail. Without the window, `whyz mcp --headless --project assessment.whyz` serves a project directly. See [MCP server](docs/MCP.md) for the tool reference and security model.
 

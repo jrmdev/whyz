@@ -32,6 +32,8 @@ mod response_content;
 mod scanner_view;
 mod theme;
 mod timezone_picker;
+mod title_bar;
+mod updater;
 mod websocket_view;
 use alerts::{Alerts, Level};
 use history_export::{ExportOutcome, HistoryExport};
@@ -117,6 +119,7 @@ enum Event {
     PluginClipboard(std::sync::Weak<Engine>, crate::plugins::Action, Vec<u8>),
 }
 pub struct Workbench {
+    updater: updater::Updater,
     engine: Arc<Engine>,
     runtime: Arc<tokio::runtime::Runtime>,
     tx: mpsc::Sender<Event>,
@@ -647,6 +650,7 @@ impl Workbench {
         );
         let start_mcp = preferences.mcp().enabled;
         Self {
+            updater: Default::default(),
             engine,
             runtime,
             tx,
@@ -2819,6 +2823,8 @@ impl eframe::App for Workbench {
         ctx.request_repaint_after(Duration::from_millis(100));
         self.refresh();
         self.poll_plugin_clipboard(ctx);
+        self.title_bar(ctx);
+        self.update_dialog(ctx);
         if self.opening_project.is_some() {
             egui::CentralPanel::default().show(ctx, |_| {});
             self.switch_dialog(ctx);
@@ -2831,39 +2837,6 @@ impl eframe::App for Workbench {
             self.engine.project.lock().unwrap().workspace.beautify_json,
             Arc::as_ptr(&self.engine) as usize,
         );
-        egui::TopBottomPanel::top("top").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("WHYZ")
-                        .size(22.0)
-                        .color(if ui.visuals().dark_mode {
-                            Color32::from_rgb(85, 205, 190)
-                        } else {
-                            Color32::from_rgb(0, 105, 96)
-                        })
-                        .strong(),
-                );
-                ui.label("HTTP testing workbench");
-                ui.separator();
-                ui.label(self.engine.project.lock().unwrap().workspace.name.clone());
-                ui.separator();
-                ui.label(if self.engine.is_running() {
-                    "⏺ Proxy running"
-                } else {
-                    "○ Proxy stopped"
-                });
-                if self.browser.process.is_some() {
-                    ui.separator();
-                    ui.label("⏺ Browser open");
-                }
-                if let Some(status) = self.mcp_status() {
-                    ui.separator();
-                    if ui.selectable_label(false, status).clicked() {
-                        self.page = Page::Mcp;
-                    }
-                }
-            });
-        });
         egui::SidePanel::left("nav")
             .exact_width(145.0)
             .show(ctx, |ui| {
@@ -3158,7 +3131,7 @@ mod layout_tests {
         );
     }
 
-    fn test_workbench(dir: &std::path::Path) -> Workbench {
+    pub(super) fn test_workbench(dir: &std::path::Path) -> Workbench {
         let project = Project::temporary();
         let preferences = Preferences::load_at(&dir.join("settings.json"), &project).unwrap();
         let engine = Engine::new_with_key(project, preferences.ca_key()).unwrap();
