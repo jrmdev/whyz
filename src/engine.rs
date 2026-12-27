@@ -708,6 +708,42 @@ impl Engine {
             read_request(&mut reader, settings.max_message_bytes),
         )
         .await??;
+        // In invisible mode, other hosts can also send origin-form requests.
+        if first.target() == "/cacert"
+            && matches!(first.method(), "GET" | "HEAD")
+            && first.header("Host").is_some_and(|host| {
+                let Ok(local) = reader.get_ref().local_addr() else {
+                    return false;
+                };
+                host.parse::<SocketAddr>()
+                    .or_else(|_| format!("{host}:80").parse())
+                    .is_ok_and(|host| {
+                        host.port() == local.port()
+                            && host.ip().to_canonical() == local.ip().to_canonical()
+                    })
+            })
+        {
+            let pem = self.authority.pem();
+            let version = if first.start.ends_with(" HTTP/1.0") {
+                "HTTP/1.0"
+            } else {
+                "HTTP/1.1"
+            };
+            let head = format!(
+                "{version} 200 OK\r\nConnection: close\r\nContent-Type: application/x-pem-file\r\nContent-Disposition: attachment; filename=\"whyz-ca.pem\"\r\nCache-Control: no-store\r\nContent-Length: {}\r\n\r\n",
+                pem.len(),
+            );
+            let tcp = reader.get_mut();
+            tokio::time::timeout(deadline, async {
+                tcp.write_all(head.as_bytes()).await?;
+                if first.method() == "GET" {
+                    tcp.write_all(pem.as_bytes()).await?;
+                }
+                tcp.shutdown().await
+            })
+            .await??;
+            return Ok(());
+        }
         if first.start == "PRI * HTTP/2.0" {
             // Replay the already-read preface prefix to h2 without losing buffered bytes.
             let prefix = std::io::Cursor::new(first.encode());

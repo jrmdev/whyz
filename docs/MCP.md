@@ -119,6 +119,7 @@ All tools return JSON as text content (and as `structuredContent`). Errors are t
 | --- | --- | --- |
 | `get_project_info` | – | Name, path, storage, counts of exchanges/WebSocket sessions/findings/scans/Repeater tabs, CA fingerprint, version, MCP mode and permissions |
 | `get_proxy_status` | – | Listener state and address, interception state, pending interceptions, invisible mode, upstream kind/host/port (no credentials), TLS verification, timeouts and limits |
+| `get_ca_certificate` | – | `filename` (`whyz-ca.pem`) and `pem` (the public CA certificate), even when the proxy listener is stopped |
 | `get_scope` | – | Include/exclude regular expressions and scope options |
 | `is_url_in_scope` | `url` | `in_scope` with the patterns that matched |
 

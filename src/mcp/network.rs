@@ -362,6 +362,7 @@ mod tests {
         let mut settings = engine.settings();
         settings.scope.include = vec![format!("^{}/health$", regex::escape(&origin))];
         engine.configure(settings).unwrap();
+        let pem = engine.authority.pem();
         let host = Host::new(engine, Default::default(), HostMode::Gui);
         let shutdown = CancellationToken::new();
         let app = router(
@@ -450,6 +451,22 @@ mod tests {
                 "params": {"name": name, "arguments": arguments}
             })))
         };
+        assert!(
+            tools
+                .iter()
+                .any(|tool| tool["name"] == "get_ca_certificate")
+        );
+        let response = app
+            .clone()
+            .oneshot(call(6, "get_ca_certificate", json!({})))
+            .await
+            .unwrap();
+        let result = rpc_response(response).await;
+        assert_eq!(
+            result["result"]["structuredContent"],
+            json!({"filename": "whyz-ca.pem", "pem": pem})
+        );
+
         let response = app
             .clone()
             .oneshot(call(3, "start_active_scan", json!({})))

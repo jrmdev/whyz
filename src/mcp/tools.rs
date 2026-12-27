@@ -170,6 +170,12 @@ pub fn catalogue() -> Vec<ToolSpec> {
             object(json!({}), &[]),
         ),
         read(
+            "get_ca_certificate",
+            "Download Whyz CA certificate",
+            "Return the public Whyz proxy CA certificate as PEM. Save the pem field as whyz-ca.pem. The proxy listener does not need to be running.",
+            object(json!({}), &[]),
+        ),
+        read(
             "get_scope",
             "Target scope",
             "Target scope include/exclude URL regular expressions. Network-producing MCP tools only reach URLs in scope. An empty include list matches nothing.",
@@ -539,6 +545,11 @@ async fn dispatch(host: &Arc<Host>, caller: &Caller, tool: &str, arguments: Valu
     match tool {
         "get_project_info" => project_info(host, &engine).await,
         "get_proxy_status" => Ok(proxy_status(&engine).into()),
+        "get_ca_certificate" => Ok(json!({
+            "filename": "whyz-ca.pem",
+            "pem": engine.authority.pem(),
+        })
+        .into()),
         "get_scope" => {
             let settings = engine.settings();
             Ok(json!({
@@ -2113,6 +2124,7 @@ mod tests {
         for required in [
             "get_project_info",
             "get_proxy_status",
+            "get_ca_certificate",
             "get_scope",
             "is_url_in_scope",
             "list_http_history",

@@ -41,6 +41,8 @@ cargo run --release -- --project assessment.whyz
 2. Alternatively, select **Start listener**, set `127.0.0.1:8080` as the HTTP and HTTPS proxy of another browser or device, and trust the public CA certificate exported from **Proxy**.
 3. Add your target to scope, then inspect traffic in **History** or send requests to **Repeater**, **Intruder**, **Scanner**, **Decoder** or **Comparer**.
 
+With the proxy listener running, download `whyz-ca.pem` directly from `http://<listener-ip>:<port>/cacert` (for example, `http://127.0.0.1:8080/cacert`). Connect directly rather than through a proxy. Before trusting a CA downloaded over plain HTTP, compare its SHA-256 fingerprint with a trusted copy. MCP clients can also call `get_ca_certificate` without starting the proxy listener.
+
 For mutual TLS, open **Proxy → Client TLS certificates**, enter an exact hostname or IP address, choose a `.p12` or `.pfx` file, enter its password if needed, and select **Add certificate**. Whyz uses the enabled identity for new TLS connections to that host on any port, including requests from Repeater. Subdomains need separate entries. Disable or remove a row to stop using it. Listener settings, match-and-replace rules, client identities and their enabled states are saved in each project. The Whyz proxy CA remains application-wide.
 
 Projects store the PKCS#12 path and certificate metadata only. Keep the original file on disk. On reopening, Whyz unchecks entries for missing or changed files and files from another computer. Use **Locate file** to reconnect them. For password-protected files, select **Unlock**, enter the password, then select **Load certificate**. Whyz does not save the password or private key.
@@ -59,7 +61,7 @@ Press Ctrl-C to stop the listener. Run `whyz --help` for more options.
 
 1. Open **MCP** in Whyz and select **Enable MCP server**.
 2. Select **Connect an AI agent**. Choose **This machine** for stdio. For Streamable HTTP, choose a network address under **Listen interface**, set **Port** (default `8765`), select **Apply**, then choose **Another machine** to get the URL, bearer token and example configuration. **SSH** provides a stdio option for remote agents.
-3. Start or reconnect your client, then use Whyz's tools. For example, ask an agent: "Using Whyz, summarize the in-scope requests in the captured history."
+3. Start or reconnect your client, then use Whyz's tools. For example, ask an agent: "Using Whyz, list the in-scope endpoints that take parameters and resend the last login request as another user."
 
 MCP requests are limited to the target scope. New GUI settings allow sending requests by default. Select **Ask each time** to require approval. Stdio clients can also start active scans when enabled. Credential headers are shown to the client as `[REDACTED]` and restored by Whyz when requests are resent. Every call is recorded in the project's audit trail. Without the window, `whyz mcp --headless --project assessment.whyz` serves a project directly. See [MCP server](docs/MCP.md) for the tool reference and security model.
 
